@@ -6,7 +6,7 @@ import { getSessionPlayer } from "@/lib/session";
 import { Asaas } from "@/lib/asaas";
 import { ensureAsaasCustomer, normalizeCpfCnpj, MissingCustomerDataError } from "@/lib/asaas-customer";
 import { enqueueListUpdate, sendPixToPlayer, enqueueIndividual, enqueueGroupMessage, fmtMinutes } from "@/lib/messaging";
-import { peekCredit, claimCredit, grantCreditForCharge } from "@/lib/credits";
+import { peekCredit, claimCredit, grantCreditForCharge, restoreCreditForGame } from "@/lib/credits";
 import { processPromotions } from "@/lib/waitlist";
 
 const Body = z.object({
@@ -107,6 +107,25 @@ export async function POST(req: NextRequest) {
           }
         } catch (e) {
           console.error("[credit] desistência no prazo:", String(e).slice(0, 150));
+        }
+      } else if (!result.left_waitlist) {
+        // vaga paga com CRÉDITO (sem Pix): o crédito volta a ficar disponível
+        const late = result.late === true;
+        const back = await restoreCreditForGame(player.id, gameId, { lateWithdrawal: late }).catch(() => null);
+        if (back) {
+          result.credit_granted = true;
+          result.credit_amount = back.amount;
+          result.credit_late = late;
+          const teamInfo = game.teams as unknown as { name: string };
+          const { data: pl } = await db.from("players").select("name, phone").eq("id", player.id).single();
+          const dateBR = game.date.split("-").reverse().join("/");
+          if (pl) {
+            await enqueueIndividual(game.team_id, pl.phone, [
+              `✅ ${pl.name.split(" ")[0]}, sua desistência do *${teamInfo.name}* de ${dateBR} foi registrada${late ? " (após o prazo)" : ""}.`,
+              ``,
+              `Seu *crédito de R$ ${back.amount.toFixed(2).replace(".", ",")}* voltou a ficar disponível: na próxima vez que garantir vaga, a presença é confirmada sem pagar. 🎫`,
+            ].join("\n")).catch(() => {});
+          }
         }
       }
     }
