@@ -161,6 +161,21 @@ export async function adminRemove(gameId: string, playerId: string) {
     } catch (e) {
       console.error("[credit] remoção manual:", String(e).slice(0, 150));
     }
+  } else if (!paid && removedRows.some((r) => r.status === "removed")) {
+    // vaga paga com CRÉDITO (sem Pix): o crédito volta a ficar disponível
+    const { restoreCreditForGame } = await import("@/lib/credits");
+    const back = await restoreCreditForGame(playerId, gameId).catch(() => null);
+    if (back) {
+      creditNote = " O crédito que ele usou voltou a ficar disponível.";
+      if (pl && g) {
+        const { enqueueIndividual } = await import("@/lib/messaging");
+        await enqueueIndividual(g.team_id, pl.phone, [
+          `✅ ${pl.name.split(" ")[0]}, o organizador retirou você da lista do *${teamInfo?.name ?? ""}* de ${g.date.split("-").reverse().join("/")}.`,
+          ``,
+          `Seu *crédito de R$ ${back.amount.toFixed(2).replace(".", ",")}* voltou a ficar disponível para o próximo jogo. 🎫`,
+        ].join("\n")).catch(() => {});
+      }
+    }
   }
 
   // avisa o grupo da retirada manual
@@ -201,8 +216,22 @@ export async function cancelGame(gameId: string, reason: string) {
   for (const p of paidDropins ?? []) {
     const ch = p.charges as unknown as { id: string; amount: number; status: string } | null;
     const pl = p.players as unknown as { name: string; phone: string };
+    if (!ch || !["received", "confirmed"].includes(ch.status)) {
+      // vaga paga com CRÉDITO (sem Pix): o crédito volta a ficar disponível
+      const { restoreCreditForGame } = await import("@/lib/credits");
+      const back = await restoreCreditForGame(p.player_id, gameId).catch(() => null);
+      await db.from("game_participants").update({ status: back ? "withdrawn" : "pending_review", source: "system" }).eq("id", p.id);
+      if (back) {
+        credited++;
+        await enqueueIndividual(g!.team_id, pl.phone, [
+          `🚫 ${pl.name.split(" ")[0]}, o jogo do *${teamName}* de ${dateBR} foi cancelado${reason ? ` (${reason})` : ""}.`,
+          ``,
+          `Seu *crédito de R$ ${back.amount.toFixed(2).replace(".", ",")}* voltou a ficar disponível: na próxima vez que garantir vaga pelo link, sua presença é confirmada sem pagar. 🎫`,
+        ].join("\n")).catch(() => {});
+      }
+      continue;
+    }
     await db.from("game_participants").update({ status: "pending_review" }).eq("id", p.id);
-    if (!ch || !["received", "confirmed"].includes(ch.status)) continue;
     try {
       const c = await grantCreditForCharge({
         playerId: p.player_id, teamId: g!.team_id, amount: Number(ch.amount), chargeId: ch.id,

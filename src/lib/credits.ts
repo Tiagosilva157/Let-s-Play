@@ -65,3 +65,23 @@ export async function claimCredit(creditId: string, gameId: string): Promise<boo
     .maybeSingle();
   return !!data;
 }
+
+/**
+ * Vaga paga com CRÉDITO e o jogador saiu do jogo (desistiu, foi removido ou o jogo
+ * foi cancelado): o crédito volta a ficar disponível. Sem isso, como não há Pix,
+ * nada era devolvido e o valor se perdia. Idempotente: só reabre crédito "used"
+ * neste jogo. lateWithdrawal = desistiu após o prazo → segue valendo, mas sem dinheiro.
+ */
+export async function restoreCreditForGame(playerId: string, gameId: string, opts?: { lateWithdrawal?: boolean }): Promise<{ id: string; amount: number } | null> {
+  const db = supabaseAdmin();
+  const { data } = await db.from("credits")
+    .update({
+      status: "available", used_game_id: null, used_at: null, updated_at: new Date().toISOString(),
+      ...(opts?.lateWithdrawal ? { refundable: false } : {}),
+    })
+    .eq("player_id", playerId).eq("used_game_id", gameId).eq("status", "used")
+    .select("id, amount")
+    .limit(1)
+    .maybeSingle();
+  return data ? { id: data.id, amount: Number(data.amount) } : null;
+}
